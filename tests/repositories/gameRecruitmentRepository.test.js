@@ -119,8 +119,10 @@ describe('gameRecruitmentRepository', () => {
         expect(gameRecruitmentRepository.findById(pending.id)).toBeNull();
     });
 
-    it('リアクション初期化失敗時はopenの確保も解放できる', () => {
-        const pending = reserve(createGame(), createSlot());
+    it('未確定の募集を解放すると同じゲーム・枠で再募集できる', () => {
+        const game = createGame();
+        const slot = createSlot();
+        const pending = reserve(game, slot);
         gameRecruitmentRepository.activate(pending.id, {
             messageId: 'message-1',
             confirmationEmojiId: 'emoji-1'
@@ -129,6 +131,7 @@ describe('gameRecruitmentRepository', () => {
         expect(gameRecruitmentRepository.remove(pending.id)).toBe(false);
         expect(gameRecruitmentRepository.release(pending.id)).toBe(true);
         expect(gameRecruitmentRepository.findById(pending.id)).toBeNull();
+        expect(reserve(game, slot).id).not.toBe(pending.id);
     });
 
     it('同じゲームと候補日程の重複を専用エラーで通知する', () => {

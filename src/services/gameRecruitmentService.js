@@ -1,4 +1,7 @@
-import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
+import {
+    ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags,
+    PermissionFlagsBits, RESTJSONErrorCodes
+} from 'discord.js';
 import availabilityRepository from '../repositories/availabilityRepository.js';
 import gameRecruitmentRepository from '../repositories/gameRecruitmentRepository.js';
 import gameRepository from '../repositories/gameRepository.js';
@@ -13,6 +16,7 @@ import reminderService from './reminderService.js';
 
 const ATTENDING_EMOJI = '👍';
 const DECLINING_EMOJI = '❌';
+const CANCELLATION_EMOJI = '👻';
 const CONFIRMATION_EMOJI_NAME = 'partyparrot';
 const REMINDER_MINUTES = 12 * 60;
 const EMBED_FIELD_VALUE_MAX = 1024;
@@ -47,6 +51,15 @@ function hasUser(collection, userId) {
     return valuesOf(collection).some(item => item?.id === userId);
 }
 
+function attendingUserIds(recruitment, { attendingUsers, decliningUsers }) {
+    const ids = humanUserIds(attendingUsers);
+    const creatorId = recruitment.creator_user_id;
+    if (recruitment.creator_auto_attending && !ids.includes(creatorId) && !hasUser(decliningUsers, creatorId)) {
+        ids.unshift(creatorId);
+    }
+    return ids;
+}
+
 function deleteUserLocally(collection, userId) {
     if (typeof collection?.delete === 'function') collection.delete(userId);
 }
@@ -58,6 +71,23 @@ function findReaction(message, emojiName) {
         return reactions.find(item => item.emoji?.name === emojiName) ?? null;
     }
     return valuesOf(reactions).find(item => item.emoji?.name === emojiName) ?? null;
+}
+
+async function fetchMessage(channel, id) {
+    try {
+        return await channel.messages.fetch({ message: id, force: true, cache: false });
+    } catch (error) {
+        if (error?.code !== RESTJSONErrorCodes.UnknownMessage) throw error;
+        return null;
+    }
+}
+
+async function deleteMessage(message) {
+    try {
+        await message.delete();
+    } catch (error) {
+        if (error?.code !== RESTJSONErrorCodes.UnknownMessage) throw error;
+    }
 }
 
 async function fetchManagerEntry(manager, id) {
@@ -110,7 +140,8 @@ class GameRecruitmentService {
                 `**開催日:** ${formatDateLabel(slot.local_date, { includeYear: true })}`,
                 `**時間枠:** ${slot.label}`,
                 '',
-                `${ATTENDING_EMOJI} 参加表明 / ${DECLINING_EMOJI} 参加不可 / :${CONFIRMATION_EMOJI_NAME}: 開催確定`
+                `${ATTENDING_EMOJI} 参加表明 / ${DECLINING_EMOJI} 参加不可 / :${CONFIRMATION_EMOJI_NAME}: 開催確定`,
+                ...(status === 'open' ? [`${CANCELLATION_EMOJI} 募集取り消し`] : [])
             ].join('\n'))
             .addFields(
                 {
@@ -144,7 +175,7 @@ class GameRecruitmentService {
         return matches[0];
     }
 
-    async createRecruitment({ guild, monthId, gameId, slotId, userId }) {
+    async createRecruitment({ guild, monthId, gameId, slotId, userId, autoAttendCreator = false }) {
         if (!guild?.id) rejectRecruitment('対象のサーバーが見つかりません');
         if (!userId) rejectRecruitment('募集作成者が特定できません');
 
@@ -191,12 +222,14 @@ class GameRecruitmentService {
                 slotId: slot.slotId,
                 channelId: channel.id,
                 roleId: role.id,
-                creatorUserId: userId
+                creatorUserId: userId,
+                autoAttendCreator
             });
             message = await channel.send({
                 content: `<@&${role.id}>`,
                 embeds: [this.buildEmbed({
                     game,
+                    attendingIds: autoAttendCreator ? [userId] : [],
                     slot: {
                         local_date: slot.localDate,
                         label: slot.label,
@@ -206,15 +239,19 @@ class GameRecruitmentService {
                 })],
                 allowedMentions: { parse: [], roles: [role.id], users: [] }
             });
-            const recruitment = await gameRecruitmentRepository.activate(reservation.id, {
-                messageId: message.id,
-                confirmationEmojiId: confirmationEmoji.id
-            });
-            if (!recruitment) throw new Error('募集メッセージを有効化できません');
+            const recruitment = await this.enqueue(message.id, async () => {
+                const active = await gameRecruitmentRepository.activate(reservation.id, {
+                    messageId: message.id,
+                    confirmationEmojiId: confirmationEmoji.id
+                });
+                if (!active) throw new Error('募集メッセージを有効化できません');
 
-            await message.react(ATTENDING_EMOJI);
-            await message.react(DECLINING_EMOJI);
-            await message.react(confirmationEmoji);
+                await message.react(ATTENDING_EMOJI);
+                await message.react(DECLINING_EMOJI);
+                await message.react(CANCELLATION_EMOJI);
+                await message.react(confirmationEmoji);
+                return active;
+            });
             return { recruitment, message };
         } catch (error) {
             if (reservation) {
@@ -300,8 +337,7 @@ class GameRecruitmentService {
         return { attendingReaction, decliningReaction, attendingUsers, decliningUsers };
     }
 
-    async canConfirm(guild, user, attendingUsers) {
-        if (hasUser(attendingUsers, user.id)) return true;
+    async canManageRecruitment(guild, user) {
         const member = await fetchManagerEntry(guild.members, user.id);
         const permissions = member?.permissions;
         if (!permissions?.has) return false;
@@ -312,6 +348,79 @@ class GameRecruitmentService {
             );
     }
 
+    async showCancellationPrompt(message, user, recruitment) {
+        if (user.id !== recruitment.creator_user_id && !await this.canManageRecruitment(message.guild, user)) return;
+
+        const buttons = new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId(`recruitment-cancel:cancel:${message.id}:${user.id}`)
+                .setLabel('募集取り消し')
+                .setStyle(ButtonStyle.Danger),
+            new ButtonBuilder()
+                .setCustomId(`recruitment-cancel:back:${message.id}:${user.id}`)
+                .setLabel('戻る')
+                .setStyle(ButtonStyle.Secondary)
+        );
+        await message.reply({
+            content: `<@${user.id}> この募集を取り消しますか？`,
+            components: [buttons],
+            allowedMentions: { parse: [], users: [user.id], repliedUser: false }
+        });
+    }
+
+    async handleCancellationButton(interaction) {
+        const [, action, messageId, requesterId] = interaction.customId.split(':');
+        if (!interaction.inGuild() || !['cancel', 'back'].includes(action)
+            || !messageId || interaction.message.reference?.messageId !== messageId) return;
+        if (interaction.user.bot || interaction.user.id !== requesterId) {
+            await interaction.reply({ content: '👻を押した本人だけが操作できます。', flags: MessageFlags.Ephemeral });
+            return;
+        }
+
+        await interaction.deferUpdate();
+        try {
+            await this.enqueue(messageId, async () => {
+                const channel = interaction.channel;
+                const prompt = await fetchMessage(channel, interaction.message.id);
+                if (!prompt) return;
+
+                const recruitment = await gameRecruitmentRepository.findByMessageId(messageId);
+                if (!recruitment || recruitment.guild_id !== interaction.guildId
+                    || recruitment.channel_id !== interaction.channelId) {
+                    await deleteMessage(prompt);
+                    return;
+                }
+
+                if (action === 'back') {
+                    const message = await fetchMessage(channel, messageId);
+                    await findReaction(message, CANCELLATION_EMOJI)?.users.remove(interaction.user.id);
+                    await deleteMessage(prompt);
+                    return;
+                }
+                if (recruitment.status !== 'open') {
+                    await deleteMessage(prompt);
+                    await interaction.followUp({ content: '開催確定済みの募集は取り消せません。', flags: MessageFlags.Ephemeral });
+                    return;
+                }
+                if (requesterId !== recruitment.creator_user_id
+                    && !await this.canManageRecruitment(interaction.guild, interaction.user)) {
+                    await interaction.followUp({ content: '募集を取り消す権限がありません。', flags: MessageFlags.Ephemeral });
+                    return;
+                }
+
+                const message = await fetchMessage(channel, messageId);
+                if (message) await deleteMessage(message);
+                if (!await gameRecruitmentRepository.release(recruitment.id)) {
+                    throw new Error('取り消した募集の予約を解放できません');
+                }
+                await deleteMessage(prompt);
+            });
+        } catch (error) {
+            logger.error('募集取り消しの操作に失敗しました:', error);
+            await interaction.followUp({ content: '操作を完了できませんでした。もう一度お試しください。', flags: MessageFlags.Ephemeral });
+        }
+    }
+
     async updateMessage(message, recruitment, responses) {
         const { game, slot, month } = this.loadContext(recruitment);
         await message.edit({
@@ -319,7 +428,7 @@ class GameRecruitmentService {
                 game,
                 slot,
                 status: recruitment.status,
-                attendingIds: humanUserIds(responses.attendingUsers),
+                attendingIds: attendingUserIds(recruitment, responses),
                 decliningIds: humanUserIds(responses.decliningUsers)
             })],
             allowedMentions: { parse: [], roles: [], users: [], repliedUser: false }
@@ -348,6 +457,10 @@ class GameRecruitmentService {
             await oppositeReaction?.users?.remove?.(user.id);
             deleteUserLocally(oppositeUsers, user.id);
         }
+        if (recruitment.creator_auto_attending && user.id === recruitment.creator_user_id) {
+            await gameRecruitmentRepository.clearCreatorAutoAttendance(recruitment.id);
+            recruitment = { ...recruitment, creator_auto_attending: 0 };
+        }
         await this.updateMessage(message, recruitment, responses);
         return { handled: true, confirmed: recruitment.status === 'confirmed' };
     }
@@ -357,7 +470,8 @@ class GameRecruitmentService {
 
         const message = reaction.message;
         const responses = await this.latestResponses(message);
-        if (!await this.canConfirm(message.guild, user, responses.attendingUsers)) {
+        if (!attendingUserIds(recruitment, responses).includes(user.id)
+            && !await this.canManageRecruitment(message.guild, user)) {
             await reaction.users?.remove?.(user.id);
             return {
                 handled: true,
@@ -370,6 +484,15 @@ class GameRecruitmentService {
         if (!confirmed) {
             const current = await gameRecruitmentRepository.findById(recruitment.id);
             return { handled: true, confirmed: current?.status === 'confirmed' };
+        }
+
+        const cancellationReaction = findReaction(message, CANCELLATION_EMOJI);
+        if (cancellationReaction?.me) {
+            try {
+                await cancellationReaction.users.remove();
+            } catch (error) {
+                logger.error('開催確定時にBotの募集取り消しリアクションを外せませんでした:', error);
+            }
         }
 
         const { game, slot, month } = this.loadContext(confirmed);
@@ -418,7 +541,8 @@ class GameRecruitmentService {
         const isAttendance = emojiName === ATTENDING_EMOJI || emojiName === DECLINING_EMOJI;
         const isConfirmation = Boolean(reaction.emoji?.id)
             && reaction.emoji.id === recruitment.confirmation_emoji_id;
-        if (!isAttendance && !isConfirmation) return { handled: false };
+        const isCancellation = emojiName === CANCELLATION_EMOJI && !reaction.emoji.id;
+        if (!isAttendance && !isConfirmation && !isCancellation) return { handled: false };
 
         const attendanceEvent = isAttendance && !removed
             ? this.recordAttendanceAdd(message.id, user.id, emojiName)
@@ -426,8 +550,14 @@ class GameRecruitmentService {
 
         return await this.enqueue(message.id, async () => {
             try {
-                // 待ち行列の間に確定された場合も最新の状態を使う。
-                const latest = await gameRecruitmentRepository.findById(recruitment.id) ?? recruitment;
+                const latest = await gameRecruitmentRepository.findById(recruitment.id);
+                if (isCancellation) {
+                    if (!removed && latest?.status === 'open') {
+                        await this.showCancellationPrompt(message, user, latest);
+                    }
+                    return { handled: true, confirmed: latest?.status === 'confirmed', skipAutoRole: true };
+                }
+                if (!latest) return { handled: false };
                 if (isAttendance) {
                     return await this.handleAttendanceChange(
                         reaction,

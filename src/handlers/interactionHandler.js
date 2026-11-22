@@ -24,6 +24,12 @@ export default async function handleInteraction(interaction) {
             return;
         }
 
+        if (interaction.isButton?.() && interaction.customId.startsWith('recruitment-cancel:')) {
+            const { default: gameRecruitmentService } = await import('../services/gameRecruitmentService.js');
+            await gameRecruitmentService.handleCancellationButton(interaction);
+            return;
+        }
+
         if ((interaction.isButton?.() || interaction.isStringSelectMenu?.())
             && interaction.customId.startsWith('game-user:')) {
             const { default: handleGameMemberInteraction } = await import('../interactions/gameMemberInteractionHandler.js');

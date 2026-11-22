@@ -61,7 +61,7 @@ export function createCandidateApp(root, { api, pollMs = 5000, onBusy = () => {}
         let failure;
         try {
             await api.request('/recruitments', { method: 'POST', body });
-            state.message = 'ゲームチャンネルへ募集メッセージを送信しました。';
+            state.message = 'ゲームチャンネルへ募集を投稿し、あなたを参加者に追加しました。';
         } catch (error) {
             failure = error;
             state.error = `${error.message} 募集状態を確認してください。`;

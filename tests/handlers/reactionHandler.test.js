@@ -71,6 +71,17 @@ describe('reactionHandler', () => {
         expect(roleManager.assignRoleByChannel).toHaveBeenCalledWith(mockMember, reaction.message.channel);
     });
 
+    it('募集への👻は確定済みでも自動ロール付与を行わない', async () => {
+        const member = { id: 'user-1' };
+        const reaction = { emoji: { name: '👻' }, message: { guild: { members: { fetch: vi.fn().mockResolvedValue(member) } } } };
+        config.get.mockReturnValue(true);
+        gameRecruitmentService.handleReactionChange.mockResolvedValueOnce({ handled: true, confirmed: true, skipAutoRole: true });
+
+        await handleReactionAdd(reaction, { bot: false, id: member.id });
+
+        expect(roleManager.assignRoleByChannel).not.toHaveBeenCalled();
+    });
+
     it('guild が存在しない場合は処理をスキップする', async () => {
         const reaction = {
             partial: false,

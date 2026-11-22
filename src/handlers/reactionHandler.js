@@ -5,7 +5,7 @@ import logger from '../utils/logger.js';
 
 async function handleRecruitmentReaction(reaction, user, removed) {
     try {
-        await gameRecruitmentService.handleReactionChange(reaction, user, { removed });
+        return await gameRecruitmentService.handleReactionChange(reaction, user, { removed });
     } catch (error) {
         logger.error('募集リアクション処理エラー:', error);
     }
@@ -19,7 +19,8 @@ export default async function handleReactionAdd(reaction, user) {
     if (user.bot) return;
 
     // 募集リアクションは自動ロール機能の有効・無効にかかわらず処理する
-    await handleRecruitmentReaction(reaction, user, false);
+    const recruitment = await handleRecruitmentReaction(reaction, user, false);
+    if (recruitment?.skipAutoRole) return;
 
     // 自動ロール機能が無効なら終了
     if (!config.get('features.autoRole.enabled')) return;

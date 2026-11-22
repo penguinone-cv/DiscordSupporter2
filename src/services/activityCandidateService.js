@@ -50,7 +50,7 @@ class ActivityCandidateService {
         activityScheduleService.validateMonth(args.guild.id, args.monthId, now);
         this.assertGame(args.guild, args.gameId);
         try {
-            const { recruitment } = await gameRecruitmentService.createRecruitment(args);
+            const { recruitment } = await gameRecruitmentService.createRecruitment({ ...args, autoAttendCreator: true });
             return { recruitmentId: recruitment.id, channelId: recruitment.channel_id, messageId: recruitment.message_id };
         } catch (error) {
             if (error.name === 'GameRecruitmentError') fail(409, 'recruitment_conflict', error.message);

@@ -88,6 +88,24 @@ describe('interactionHandler', () => {
         expect(interaction.reply).not.toHaveBeenCalled();
     });
 
+    it('募集取り消しのボタンを募集サービスへ渡す', async () => {
+        const handleCancellationButton = vi.fn();
+        vi.doMock('../../src/services/gameRecruitmentService.js', () => ({
+            default: { handleCancellationButton }
+        }));
+        try {
+            const interaction = createMockInteraction({
+                isButton: () => true,
+                isChatInputCommand: () => false,
+                customId: 'recruitment-cancel:back:message-1:user-1'
+            });
+            await handleInteraction(interaction);
+            expect(handleCancellationButton).toHaveBeenCalledExactlyOnceWith(interaction);
+        } finally {
+            vi.doUnmock('../../src/services/gameRecruitmentService.js');
+        }
+    });
+
     it('不明なコマンドにはエラーメッセージで応答する', async () => {
         const interaction = createMockInteraction({ commandName: 'unknown' });
 

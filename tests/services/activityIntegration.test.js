@@ -4,9 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import config from '../../src/config/configLoader.js';
 import database from '../../src/repositories/database.js';
 import availabilityRepository from '../../src/repositories/availabilityRepository.js';
+import gameRecruitmentRepository from '../../src/repositories/gameRecruitmentRepository.js';
 import gameRepository from '../../src/repositories/gameRepository.js';
 import gameInterestRepository from '../../src/repositories/gameInterestRepository.js';
 import { ActivitySessionService } from '../../src/services/activitySessionService.js';
+import gameRecruitmentService from '../../src/services/gameRecruitmentService.js';
+import reminderService from '../../src/services/reminderService.js';
 import scheduleService from '../../src/services/scheduleService.js';
 import webServer from '../../src/services/webServer.js';
 import reminderService from '../../src/services/reminderService.js';
@@ -136,6 +139,66 @@ describe('Activity HTTP / authentication / SQLite integration', () => {
         return authorized(request(webServer.app).put(`${BASE}/months/${monthId}/slots/${slotId}`), userId)
             .send({ status });
     }
+
+    it('Activityの募集者を参加者として投稿し、開催確定と参加変更に反映する', async () => {
+        const game = gameRepository.registerChannel({
+            guildId: GUILD_ID, channelId: 'game-channel', channelName: 'game',
+            parentCategoryId: 'category', roleId: 'game-role'
+        });
+        const confirmationEmoji = { id: 'confirm', name: 'partyparrot' };
+        const message = {
+            id: 'recruitment-message', guild, channelId: 'game-channel', reactions: { cache: new Collection() },
+            react: vi.fn(), edit: vi.fn(), reply: vi.fn()
+        };
+        const send = vi.fn().mockResolvedValue(message);
+        guild.channels = { cache: new Collection([['game-channel', { id: 'game-channel', send }]]) };
+        guild.roles = { cache: new Collection([['game-role', { id: 'game-role' }]]) };
+        guild.emojis = { cache: new Collection([[confirmationEmoji.id, confirmationEmoji]]) };
+        vi.spyOn(reminderService, 'createReminder').mockResolvedValue({ id: 'reminder' });
+
+        const month = await readMonth();
+        const slot = month.slots.find(item => item.localDate === MONDAY);
+        gameInterestRepository.replacePreferencesForGames({
+            guildId: GUILD_ID, userId: 'other', gameIds: [game.id], preferredGameIds: [game.id]
+        });
+        await putStatus(month.month.id, slot.id, 'available', 'other');
+        const result = await authorized(request(webServer.app).post(`${BASE}/recruitments`))
+            .send({ monthId: month.month.id, gameId: game.id, slotId: slot.id });
+        expect(result.status).toBe(201);
+        const recruitmentId = result.body.recruitmentId;
+
+        const fields = mock => mock.mock.lastCall[0].embeds[0].toJSON().fields;
+        expect(fields(send)).toContainEqual({ name: '👍 参加者 (1人)', value: '<@self>', inline: true });
+        expect(gameRecruitmentRepository.findById(recruitmentId).creator_auto_attending).toBe(1);
+
+        function addReaction(emoji, userId) {
+            const user = guild.members.cache.get(userId).user;
+            const users = new Collection([[user.id, user]]);
+            const reaction = { emoji, message, users: { fetch: async () => users } };
+            message.reactions.cache.set(emoji.id ?? emoji.name, reaction);
+            return gameRecruitmentService.handleReactionChange(reaction, user);
+        }
+
+        await addReaction({ name: '👍' }, 'other');
+        expect(fields(message.edit)).toContainEqual({ name: '👍 参加者 (2人)', value: '<@self>\n<@other>', inline: true });
+        expect(await addReaction(confirmationEmoji, 'self')).toMatchObject({ confirmed: true });
+        expect(gameRecruitmentRepository.findById(recruitmentId).confirmed_by_user_id).toBe('self');
+
+        await addReaction({ name: '❌' }, 'self');
+        expect(fields(message.edit)).toEqual(expect.arrayContaining([
+            { name: '👍 参加者 (1人)', value: '<@other>', inline: true },
+            { name: '❌ 参加不可 (1人)', value: '<@self>', inline: true }
+        ]));
+        expect(gameRecruitmentRepository.findById(recruitmentId).creator_auto_attending).toBe(0);
+
+        const declining = message.reactions.cache.get('❌');
+        declining.users.fetch = async () => new Collection();
+        await gameRecruitmentService.handleReactionChange(declining, guild.members.cache.get('self').user, { removed: true });
+        expect(fields(message.edit)).toEqual(expect.arrayContaining([
+            { name: '👍 参加者 (1人)', value: '<@other>', inline: true },
+            { name: '❌ 参加不可 (0人)', value: 'なし', inline: true }
+        ]));
+    });
 
     it('月表示→詳細→本人保存→範囲確認→復元が実DBを介して共有表示へ反映される', async () => {
         const template = availabilityRepository.ensureDefaultTemplates(GUILD_ID)

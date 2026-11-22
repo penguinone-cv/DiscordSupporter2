@@ -60,11 +60,14 @@
 - 有効な候補から一般メンバーが対応ゲームチャンネルへ募集できる。ゲーム・月・枠の所属、稼働状態、今日以降の有効候補、ロール・絵文字・送信先を再検証する。
 - 同じゲームと枠の募集をDBの一意制約で防ぐ。pendingを確保し、送信と初期リアクション作成を行って利用可能にする。送信・初期化の失敗では予約解放と作成済みメッセージ削除を試みる。
 - 👍／❌／一意なカスタム絵文字 `partyparrot` を付ける。参加／参加不可は後から追加した側を有効にし、追加・削除で一覧を更新する。同じメッセージのイベントを直列化する。
-- 開催確定は👍で参加中の本人、Administrator、またはManageGuildとManageChannelsを両方持つメンバーが可能。絵文字は保存したIDで識別する。
+- Activityからの新規募集では、作成者を最初からDiscord投稿の参加者一覧に含める。作成者が👍／❌で回答すると、その後はリアクションの状態を反映する。
+- 開催確定は参加中の本人、Administrator、またはManageGuildとManageChannelsを両方持つメンバーが可能。絵文字は保存したIDで識別する。
+- Activity・従来パネルのいずれから募集してもBotが👻を付ける。未確定の募集では、募集者または開催確定と同じ管理権限を持つメンバーが👻を押すと、本人宛ての確認メッセージを返信する。ボタンは返信先の本人のみ操作できる。「戻る」は本人の👻と確認メッセージを削除し、「募集取り消し」は元の投稿と確認メッセージを削除して同じゲーム・枠での再募集を可能にする。
+- 開催確定時にはBotの👻を外す。確定済みの募集への👻は反応せず、それ以前に表示した確認メッセージからも取り消せない。
 - 確定は一度のみ。開催日の月タイムゾーンの12:00をリマインドへ直接登録し、メッセージ解析を通さない。確定絵文字を外しても取り消さない。確定後も参加一覧を更新できる。
 - Discord投稿・SQLite・JSON保存を跨ぐ処理に完全な原子性はない。正常系・既知の失敗補償と二重処理抑止を仕様として守り、あらゆるクラッシュからの完全復旧を保証とは記載しない。
 
-根拠: `src/services/gameRecruitmentService.js`、`src/repositories/gameRecruitmentRepository.js`、`src/migrations/005_game_recruitments.sql`。
+根拠: `src/services/gameRecruitmentService.js`、`src/repositories/gameRecruitmentRepository.js`、`src/migrations/005_game_recruitments.sql`、`src/migrations/006_game_recruitment_creator_attendance.sql`。
 
 ## APP-06 リマインド・WebUI
 
@@ -91,7 +94,7 @@
 - 範囲編集中は手動・定期更新を止め、縮小表示からの復帰でも入力を保持する。未保存の編集を閉じる場合は破棄を確認する。通信失敗では入力を保持し自動再送しない。409では最新表示を取得して範囲を再確認する。
 - 表示中は5秒ごとの更新と手動更新。非表示・縮小時は定期更新を止め、縮小時の変更操作を防ぐ。月・ゲーム切替前の古い応答を適用しない。募集の通信結果不明時は自動再送せず再取得する。
 - APIは本人・guildの上書き、不正ID・状態・対象月を拒否し、no-store、本文8KB制限、レート制限を適用する。内部エラーや秘密値を返さない。401の再認証は共有し、再認証後も401なら無限再試行しない。
-- 候補詳細からの募集はAPP-05の既存サービスへ接続する。Activity内では参加表明・開催確定を行わず、Discord募集メッセージで操作する。
+- 候補詳細からの募集はAPP-05のサービスへ接続し、作成者を自動で参加者に追加する。参加状態の変更と開催確定はDiscord募集メッセージで操作する。
 - Botのコマンド登録ではPortalの既存Entry Pointを保持する。取得失敗時は一括上書きを実行せず、存在しないEntry Pointを推測作成しない。
 
 根拠: `src/routes/activityScheduleRouter.js`、`src/services/activityAuthService.js`、`activitySessionService.js`、`activityScheduleService.js`、`activityCandidateService.js`、`activityCalendarService.js`、`guildMemberService.js`、`src/bot.js`、`activity/src/`。

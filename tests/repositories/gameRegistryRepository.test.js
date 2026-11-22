@@ -24,7 +24,8 @@ describe('ゲーム管理DB', () => {
             '002_soft_archive.sql',
             '003_game_interests.sql',
             '004_availability_schedule.sql',
-            '005_game_recruitments.sql'
+            '005_game_recruitments.sql',
+            '006_game_recruitment_creator_attendance.sql'
         ]);
     });
 
