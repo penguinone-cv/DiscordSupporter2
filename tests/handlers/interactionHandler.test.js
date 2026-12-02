@@ -97,7 +97,7 @@ describe('interactionHandler', () => {
             const interaction = createMockInteraction({
                 isButton: () => true,
                 isChatInputCommand: () => false,
-                customId: 'recruitment-cancel:back:message-1:user-1'
+                customId: 'recruitment-cancel:open'
             });
             await handleInteraction(interaction);
             expect(handleCancellationButton).toHaveBeenCalledExactlyOnceWith(interaction);

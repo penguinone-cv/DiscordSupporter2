@@ -146,16 +146,19 @@ describe('gameRecruitmentService', () => {
         };
         message = {
             id: MESSAGE_ID,
+            url: `https://discord.com/channels/${GUILD_ID}/${CHANNEL_ID}/${MESSAGE_ID}`,
             channelId: CHANNEL_ID,
             guild: null,
             react: vi.fn().mockResolvedValue(undefined),
             edit: vi.fn().mockResolvedValue(undefined),
             reply: vi.fn().mockResolvedValue(undefined),
             delete: vi.fn().mockResolvedValue(undefined),
+            components: [],
             reactions: { cache: new Collection() }
         };
         channel = {
             id: CHANNEL_ID,
+            guildId: GUILD_ID,
             guild: { id: GUILD_ID },
             isSendable: () => true,
             send: vi.fn().mockResolvedValue(message)
@@ -229,7 +232,7 @@ describe('gameRecruitmentService', () => {
         reminderService.createReminder.mockResolvedValue({ id: 'reminder-1' });
     });
 
-    it('候補日程を予約し、ロールメンション付き募集と👻を含む初期リアクションを作成する', async () => {
+    it('候補日程を予約し、ロールメンション付き募集に取り消しボタンと出欠・開催確定リアクションを付ける', async () => {
         const result = await gameRecruitmentService.createRecruitment({
             guild,
             monthId: month.id,
@@ -254,7 +257,8 @@ describe('gameRecruitmentService', () => {
         }));
         const initialEmbed = embedJson(channel.send.mock.calls[0][0]);
         expectDateOnlySchedule(initialEmbed, '2026年8月24日（月）', '夜');
-        expect(initialEmbed.description).toContain('👻 募集取り消し');
+        const entry = channel.send.mock.lastCall[0].components[0].toJSON().components[0];
+        expect(entry).toMatchObject({ custom_id: 'recruitment-cancel:open', label: '募集を取り消す', emoji: { name: '👻' } });
         expect(initialEmbed.fields).toEqual(expect.arrayContaining([
             expect.objectContaining({ name: '状態', value: '🟢 募集中' }),
             expect.objectContaining({ name: `${ATTENDING_EMOJI} 参加者 (0人)`, value: 'なし' }),
@@ -267,7 +271,6 @@ describe('gameRecruitmentService', () => {
         expect(message.react.mock.calls.map(call => call[0])).toEqual([
             ATTENDING_EMOJI,
             DECLINING_EMOJI,
-            '👻',
             confirmationEmoji
         ]);
         expect(gameRecruitmentRepository.reserve.mock.invocationCallOrder[0])
@@ -425,113 +428,105 @@ describe('gameRecruitmentService', () => {
     });
 
     function cancellationInteraction(action, requester = user('creator-1')) {
-        const prompt = { id: 'prompt-1', reference: { messageId: message.id } };
-        const messages = new Map([[prompt.id, prompt], [message.id, message]]);
-        prompt.delete = vi.fn(async () => messages.delete(prompt.id));
-        channel.messages = {
-            fetch: vi.fn(async ({ message: id }) => {
-                if (messages.has(id)) return messages.get(id);
-                throw Object.assign(new Error('Unknown Message'), { code: RESTJSONErrorCodes.UnknownMessage });
-            })
-        };
+        const opening = action === 'open';
+        const source = opening ? message : { id: 'prompt-1' };
+        source.flags = { has: flag => !opening && flag === MessageFlags.Ephemeral };
+        channel.messages = { fetch: vi.fn().mockResolvedValue(message) };
         return {
-            channel, channelId: CHANNEL_ID, guild, guildId: GUILD_ID, message: prompt, user: requester,
-            customId: `recruitment-cancel:${action}:${MESSAGE_ID}:creator-1`,
-            inGuild: () => true, deferUpdate: vi.fn(), reply: vi.fn(), followUp: vi.fn()
+            customId: opening ? 'recruitment-cancel:open' : `recruitment-cancel:${action}:${MESSAGE_ID}`,
+            message: source, channel, channelId: CHANNEL_ID, guildId: GUILD_ID, user: requester,
+            memberPermissions: new PermissionsBitField(PermissionFlagsBits.ViewChannel), inGuild: () => true,
+            reply: vi.fn(), deferReply: vi.fn(), deferUpdate: vi.fn(), editReply: vi.fn(),
+            fetchReply: vi.fn().mockResolvedValue(source), deleteReply: vi.fn(), followUp: vi.fn()
         };
     }
 
-    it.each([
-        ['creator-1', []],
-        ['manager-1', [PermissionFlagsBits.ManageGuild, PermissionFlagsBits.ManageChannels]]
-    ])('取り消し権限のある %s の👻には本人だけをメンションして確認ボタンを出す', async (id, flags) => {
-        const requester = user(id);
-        guild.members.cache.set(id, { permissions: new PermissionsBitField(flags) });
-        const cancellation = reactionFor(message, { name: '👻', id: null }, [requester]);
-
-        await gameRecruitmentService.handleReactionChange(cancellation, requester);
-
-        expect(message.reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            content: `<@${id}> この募集を取り消しますか？`,
-            allowedMentions: { parse: [], users: [id], repliedUser: false }
-        }));
-        const [row] = message.reply.mock.lastCall[0].components;
+    it('募集者が投稿のボタンを押すと、同じチャンネルで本人だけに取り消しと戻るを表示する', async () => {
+        const interaction = cancellationInteraction('open');
+        await gameRecruitmentService.handleCancellationButton(interaction);
+        expect(interaction.deferReply).toHaveBeenCalledExactlyOnceWith({ flags: MessageFlags.Ephemeral });
+        const [row] = interaction.editReply.mock.lastCall[0].components;
         expect(row.toJSON().components).toEqual([
-            expect.objectContaining({ custom_id: `recruitment-cancel:cancel:${MESSAGE_ID}:${id}`, label: '募集取り消し' }),
-            expect.objectContaining({ custom_id: `recruitment-cancel:back:${MESSAGE_ID}:${id}`, label: '戻る' })
+            expect.objectContaining({ custom_id: `recruitment-cancel:confirm:${MESSAGE_ID}`, label: '募集取り消し' }),
+            expect.objectContaining({ custom_id: `recruitment-cancel:back:${MESSAGE_ID}`, label: '戻る' })
         ]);
+        expect(message.reply).not.toHaveBeenCalled();
+        expect(channel.send).not.toHaveBeenCalled();
         expect(gameRecruitmentRepository.release).not.toHaveBeenCalled();
     });
 
-    it('開催を確定できる一般参加者の👻では取り消し確認を出さない', async () => {
-        const participant = user('participant-1');
-        const attending = reactionFor(message, { name: ATTENDING_EMOJI }, [participant]);
-        message.reactions.cache.set(ATTENDING_EMOJI, attending);
-        guild.members.cache.set(participant.id, { permissions: new PermissionsBitField() });
-        const cancellation = reactionFor(message, { name: '👻', id: null }, [participant]);
-
-        await gameRecruitmentService.handleReactionChange(cancellation, participant);
-
-        expect(message.reply).not.toHaveBeenCalled();
-        expect(cancellation.users.remove).not.toHaveBeenCalled();
-    });
-
-    it('戻るは本人の👻と確認メッセージだけを削除し、同じ確認から取り消しできなくなる', async () => {
-        const interaction = cancellationInteraction('back');
-        const cancellation = reactionFor(message, { name: '👻' }, [interaction.user, user('bot-1', true)]);
-        message.reactions.cache.set('👻', cancellation);
-
+    it.each(['open', 'confirm'])('募集者以外は管理者でも %s できない', async action => {
+        const interaction = cancellationInteraction(action, user('admin-1'));
+        interaction.memberPermissions = new PermissionsBitField(PermissionFlagsBits.Administrator);
         await gameRecruitmentService.handleCancellationButton(interaction);
-        await gameRecruitmentService.handleCancellationButton({
-            ...interaction, customId: `recruitment-cancel:cancel:${MESSAGE_ID}:creator-1`
-        });
-
-        expect(cancellation.users.remove).toHaveBeenCalledExactlyOnceWith('creator-1');
-        expect(interaction.message.delete).toHaveBeenCalledOnce();
+        expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('募集者本人'), components: [] }));
         expect(message.delete).not.toHaveBeenCalled();
         expect(gameRecruitmentRepository.release).not.toHaveBeenCalled();
     });
 
-    it('取り消しは元の投稿を削除してから枠を解放し、削除に失敗した場合は再試行できる', async () => {
-        const interaction = cancellationInteraction('cancel');
-        message.delete.mockRejectedValueOnce(new Error('Discord delete failed'));
+    it('戻るは非公開の確認だけを閉じ、閉じた確認からの取り消しを無視する', async () => {
+        const back = cancellationInteraction('back');
+        await gameRecruitmentService.handleCancellationButton(back);
+        expect(back.deleteReply).toHaveBeenCalledOnce();
 
+        const stale = cancellationInteraction('confirm');
+        stale.fetchReply.mockRejectedValue(Object.assign(new Error('Unknown Message'), { code: RESTJSONErrorCodes.UnknownMessage }));
+        await gameRecruitmentService.handleCancellationButton(stale);
+        expect(message.delete).not.toHaveBeenCalled();
+        expect(gameRecruitmentRepository.release).not.toHaveBeenCalled();
+    });
+
+    it('元投稿の削除失敗後は非公開で再試行でき、成功後は予約と確認を片付ける', async () => {
+        const interaction = cancellationInteraction('confirm');
+        message.delete.mockRejectedValueOnce(new Error('Discord delete failed'));
         await gameRecruitmentService.handleCancellationButton(interaction);
         expect(gameRecruitmentRepository.release).not.toHaveBeenCalled();
-        expect(interaction.message.delete).not.toHaveBeenCalled();
+        expect(interaction.deleteReply).not.toHaveBeenCalled();
         expect(interaction.followUp).toHaveBeenCalledWith(expect.objectContaining({ flags: MessageFlags.Ephemeral }));
 
         await gameRecruitmentService.handleCancellationButton(interaction);
         expect(message.delete).toHaveBeenCalledTimes(2);
         expect(gameRecruitmentRepository.release).toHaveBeenCalledExactlyOnceWith(openRecruitment.id);
-        expect(message.delete.mock.invocationCallOrder[1])
-            .toBeLessThan(gameRecruitmentRepository.release.mock.invocationCallOrder[0]);
-        expect(interaction.message.delete).toHaveBeenCalledOnce();
+        expect(message.delete.mock.invocationCallOrder[1]).toBeLessThan(gameRecruitmentRepository.release.mock.invocationCallOrder[0]);
+        expect(interaction.deleteReply).toHaveBeenCalledOnce();
     });
 
-    it('👻を押した本人以外は確認ボタンを操作できない', async () => {
-        const interaction = cancellationInteraction('cancel', user('another-user'));
-
+    it('確認を表示した後に開催が確定すると取り消しを拒否する', async () => {
+        const interaction = cancellationInteraction('confirm');
+        gameRecruitmentRepository.findByMessageId.mockReturnValue(confirmedRecruitment);
         await gameRecruitmentService.handleCancellationButton(interaction);
-
-        expect(interaction.reply).toHaveBeenCalledWith(expect.objectContaining({ flags: MessageFlags.Ephemeral }));
-        expect(interaction.deferUpdate).not.toHaveBeenCalled();
+        expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ components: [] }));
         expect(message.delete).not.toHaveBeenCalled();
         expect(gameRecruitmentRepository.release).not.toHaveBeenCalled();
     });
 
-    it('確定後の👻は無反応で、確定前に発行したボタンでも取り消せない', async () => {
-        const interaction = cancellationInteraction('cancel');
-        const cancellation = reactionFor(message, { name: '👻' }, [interaction.user]);
-        gameRecruitmentRepository.findByMessageId.mockReturnValue(confirmedRecruitment);
-        gameRecruitmentRepository.findById.mockReturnValue(confirmedRecruitment);
-
-        await gameRecruitmentService.handleReactionChange(cancellation, interaction.user);
+    it.each(['guildId', 'channelId'])('別の %s にある確認からは取り消せない', async key => {
+        const interaction = cancellationInteraction('confirm');
+        interaction[key] = 'other';
         await gameRecruitmentService.handleCancellationButton(interaction);
-
-        expect(message.reply).not.toHaveBeenCalled();
-        expect(cancellation.users.remove).not.toHaveBeenCalled();
         expect(message.delete).not.toHaveBeenCalled();
+        expect(gameRecruitmentRepository.release).not.toHaveBeenCalled();
+    });
+
+    it('旧版の公開確認からは取り消せない', async () => {
+        const interaction = cancellationInteraction('confirm');
+        interaction.customId = `recruitment-cancel:cancel:${MESSAGE_ID}:creator-1`;
+        interaction.message.flags.has = () => false;
+        await gameRecruitmentService.handleCancellationButton(interaction);
+        expect(interaction.reply).toHaveBeenCalledWith(expect.objectContaining({ flags: MessageFlags.Ephemeral }));
+        expect(message.delete).not.toHaveBeenCalled();
+        expect(gameRecruitmentRepository.release).not.toHaveBeenCalled();
+    });
+
+    it('旧版の未確定募集では募集者が👻を押すと元投稿に入口を付ける', async () => {
+        const creator = user('creator-1');
+        const reaction = reactionFor(message, { name: '👻' }, [creator]);
+        reaction.me = true;
+        await gameRecruitmentService.handleReactionChange(reaction, creator);
+        const [row] = message.edit.mock.lastCall[0].components;
+        expect(row.toJSON().components[0].custom_id).toBe('recruitment-cancel:open');
+        expect(reaction.users.remove).toHaveBeenCalledExactlyOnceWith();
+        expect(message.reply).not.toHaveBeenCalled();
         expect(gameRecruitmentRepository.release).not.toHaveBeenCalled();
     });
 
@@ -634,6 +629,7 @@ describe('gameRecruitmentService', () => {
             confirmedRecruitment.id,
             'reminder-1'
         );
+        expect(message.edit.mock.calls[0][0].components).toEqual([]);
         const confirmedEmbed = embedJson(message.edit.mock.calls[0][0]);
         expect(confirmedEmbed.description).not.toContain('👻');
         expect(confirmedEmbed.fields).toEqual(expect.arrayContaining([

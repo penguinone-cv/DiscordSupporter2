@@ -17,6 +17,7 @@ import reminderService from './reminderService.js';
 const ATTENDING_EMOJI = '👍';
 const DECLINING_EMOJI = '❌';
 const CANCELLATION_EMOJI = '👻';
+const OPEN_CANCELLATION = 'recruitment-cancel:open';
 const CONFIRMATION_EMOJI_NAME = 'partyparrot';
 const REMINDER_MINUTES = 12 * 60;
 const EMBED_FIELD_VALUE_MAX = 1024;
@@ -71,6 +72,23 @@ function findReaction(message, emojiName) {
         return reactions.find(item => item.emoji?.name === emojiName) ?? null;
     }
     return valuesOf(reactions).find(item => item.emoji?.name === emojiName) ?? null;
+}
+
+function cancellationEntry() {
+    return new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(OPEN_CANCELLATION).setEmoji(CANCELLATION_EMOJI)
+            .setLabel('募集を取り消す').setStyle(ButtonStyle.Secondary)
+    );
+}
+
+function cancellationPrompt(message) {
+    const buttons = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`recruitment-cancel:confirm:${message.id}`)
+            .setLabel('募集取り消し').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId(`recruitment-cancel:back:${message.id}`)
+            .setLabel('戻る').setStyle(ButtonStyle.Secondary)
+    );
+    return { content: `[この募集](<${message.url}>)を取り消しますか？`, components: [buttons] };
 }
 
 async function fetchMessage(channel, id) {
@@ -140,8 +158,7 @@ class GameRecruitmentService {
                 `**開催日:** ${formatDateLabel(slot.local_date, { includeYear: true })}`,
                 `**時間枠:** ${slot.label}`,
                 '',
-                `${ATTENDING_EMOJI} 参加表明 / ${DECLINING_EMOJI} 参加不可 / :${CONFIRMATION_EMOJI_NAME}: 開催確定`,
-                ...(status === 'open' ? [`${CANCELLATION_EMOJI} 募集取り消し`] : [])
+                `${ATTENDING_EMOJI} 参加表明 / ${DECLINING_EMOJI} 参加不可 / :${CONFIRMATION_EMOJI_NAME}: 開催確定`
             ].join('\n'))
             .addFields(
                 {
@@ -237,6 +254,7 @@ class GameRecruitmentService {
                         end_minutes: slot.endMinutes
                     }
                 })],
+                components: [cancellationEntry()],
                 allowedMentions: { parse: [], roles: [role.id], users: [] }
             });
             const recruitment = await this.enqueue(message.id, async () => {
@@ -248,7 +266,6 @@ class GameRecruitmentService {
 
                 await message.react(ATTENDING_EMOJI);
                 await message.react(DECLINING_EMOJI);
-                await message.react(CANCELLATION_EMOJI);
                 await message.react(confirmationEmoji);
                 return active;
             });
@@ -348,76 +365,66 @@ class GameRecruitmentService {
             );
     }
 
-    async showCancellationPrompt(message, user, recruitment) {
-        if (user.id !== recruitment.creator_user_id && !await this.canManageRecruitment(message.guild, user)) return;
-
-        const buttons = new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-                .setCustomId(`recruitment-cancel:cancel:${message.id}:${user.id}`)
-                .setLabel('募集取り消し')
-                .setStyle(ButtonStyle.Danger),
-            new ButtonBuilder()
-                .setCustomId(`recruitment-cancel:back:${message.id}:${user.id}`)
-                .setLabel('戻る')
-                .setStyle(ButtonStyle.Secondary)
-        );
-        await message.reply({
-            content: `<@${user.id}> この募集を取り消しますか？`,
-            components: [buttons],
-            allowedMentions: { parse: [], users: [user.id], repliedUser: false }
-        });
-    }
-
     async handleCancellationButton(interaction) {
-        const [, action, messageId, requesterId] = interaction.customId.split(':');
-        if (!interaction.inGuild() || !['cancel', 'back'].includes(action)
-            || !messageId || interaction.message.reference?.messageId !== messageId) return;
-        if (interaction.user.bot || interaction.user.id !== requesterId) {
-            await interaction.reply({ content: '👻を押した本人だけが操作できます。', flags: MessageFlags.Ephemeral });
+        const opening = interaction.customId === OPEN_CANCELLATION;
+        const [, action, sourceId, ...extra] = interaction.customId.split(':');
+        const privatePrompt = interaction.message.flags.has(MessageFlags.Ephemeral);
+        const validPrompt = privatePrompt && sourceId && extra.length === 0 && ['confirm', 'back'].includes(action);
+        if (!interaction.inGuild() || interaction.user.bot || (opening ? privatePrompt : !validPrompt)) {
+            await interaction.reply({ content: 'このボタンは無効です。募集投稿の「募集を取り消す」を使ってください。', flags: MessageFlags.Ephemeral });
+            if (extra[0] === interaction.user.id && interaction.message.reference?.messageId === sourceId) {
+                await deleteMessage(interaction.message);
+            }
             return;
         }
 
-        await interaction.deferUpdate();
+        const messageId = opening ? interaction.message.id : sourceId;
+        if (opening) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        else await interaction.deferUpdate();
+
         try {
             await this.enqueue(messageId, async () => {
-                const channel = interaction.channel;
-                const prompt = await fetchMessage(channel, interaction.message.id);
-                if (!prompt) return;
-
+                if (!opening) {
+                    // 非公開の確認はWebhook経由で取得する。「戻る」で閉じた後の二重クリックを無効にする。
+                    const prompt = await interaction.fetchReply();
+                    if (prompt.id !== interaction.message.id) return;
+                    if (action === 'back') {
+                        await interaction.deleteReply();
+                        return;
+                    }
+                }
                 const recruitment = await gameRecruitmentRepository.findByMessageId(messageId);
                 if (!recruitment || recruitment.guild_id !== interaction.guildId
-                    || recruitment.channel_id !== interaction.channelId) {
-                    await deleteMessage(prompt);
+                    || recruitment.channel_id !== interaction.channelId || recruitment.status !== 'open') {
+                    await interaction.editReply({ content: 'この募集はすでに終了しています。', components: [] });
+                    return;
+                }
+                if (interaction.user.id !== recruitment.creator_user_id) {
+                    await interaction.editReply({ content: '募集を取り消せるのは募集者本人だけです。', components: [] });
+                    return;
+                }
+                if (opening) {
+                    await interaction.editReply(cancellationPrompt(interaction.message));
+                    return;
+                }
+                if (!interaction.memberPermissions?.has(PermissionFlagsBits.ViewChannel)) {
+                    await interaction.editReply({ content: '募集チャンネルを閲覧できないため取り消せません。', components: [] });
                     return;
                 }
 
-                if (action === 'back') {
-                    const message = await fetchMessage(channel, messageId);
-                    await findReaction(message, CANCELLATION_EMOJI)?.users.remove(interaction.user.id);
-                    await deleteMessage(prompt);
-                    return;
-                }
-                if (recruitment.status !== 'open') {
-                    await deleteMessage(prompt);
-                    await interaction.followUp({ content: '開催確定済みの募集は取り消せません。', flags: MessageFlags.Ephemeral });
-                    return;
-                }
-                if (requesterId !== recruitment.creator_user_id
-                    && !await this.canManageRecruitment(interaction.guild, interaction.user)) {
-                    await interaction.followUp({ content: '募集を取り消す権限がありません。', flags: MessageFlags.Ephemeral });
-                    return;
-                }
-
-                const message = await fetchMessage(channel, messageId);
+                const message = await fetchMessage(interaction.channel, messageId);
                 if (message) await deleteMessage(message);
                 if (!await gameRecruitmentRepository.release(recruitment.id)) {
                     throw new Error('取り消した募集の予約を解放できません');
                 }
-                await deleteMessage(prompt);
+                await interaction.deleteReply();
             });
         } catch (error) {
+            if (error.code === RESTJSONErrorCodes.UnknownMessage) return;
             logger.error('募集取り消しの操作に失敗しました:', error);
-            await interaction.followUp({ content: '操作を完了できませんでした。もう一度お試しください。', flags: MessageFlags.Ephemeral });
+            const content = '操作を完了できませんでした。もう一度お試しください。';
+            if (opening) await interaction.editReply({ content, components: [] });
+            else await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
         }
     }
 
@@ -431,6 +438,7 @@ class GameRecruitmentService {
                 attendingIds: attendingUserIds(recruitment, responses),
                 decliningIds: humanUserIds(responses.decliningUsers)
             })],
+            components: recruitment.status === 'open' ? [cancellationEntry()] : [],
             allowedMentions: { parse: [], roles: [], users: [], repliedUser: false }
         });
         return { game, slot, month };
@@ -552,8 +560,11 @@ class GameRecruitmentService {
             try {
                 const latest = await gameRecruitmentRepository.findById(recruitment.id);
                 if (isCancellation) {
-                    if (!removed && latest?.status === 'open') {
-                        await this.showCancellationPrompt(message, user, latest);
+                    // 旧版の募集に残った👻から、新しい入口を元の投稿に表示できる。
+                    if (!removed && latest?.status === 'open' && latest.creator_user_id === user.id
+                        && !message.components.some(row => row.components.some(button => button.customId === OPEN_CANCELLATION))) {
+                        await this.updateMessage(message, latest, await this.latestResponses(message));
+                        if (reaction.me) await reaction.users.remove();
                     }
                     return { handled: true, confirmed: latest?.status === 'confirmed', skipAutoRole: true };
                 }
