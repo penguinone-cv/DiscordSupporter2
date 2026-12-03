@@ -6,7 +6,7 @@ const bounded = async promise => {
 
 export async function connectActivity({ api, sdkFactory, onLayout }) {
     const bootstrap = await api.request('/bootstrap', { authenticate: false });
-    if (!bootstrap.enabled) throw new Error('カレンダーは準備中です。メンバーパネルの週表示をご利用ください。');
+    if (!bootstrap.enabled) throw new Error('カレンダーは準備中です。');
     let sdk;
     try { sdk = sdkFactory(bootstrap.clientId); }
     catch { throw new Error('Discordから起動してください。サーバーのメンバーパネルから開けます。'); }

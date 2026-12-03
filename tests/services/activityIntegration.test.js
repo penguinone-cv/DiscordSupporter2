@@ -7,12 +7,12 @@ import availabilityRepository from '../../src/repositories/availabilityRepositor
 import gameRecruitmentRepository from '../../src/repositories/gameRecruitmentRepository.js';
 import gameRepository from '../../src/repositories/gameRepository.js';
 import gameInterestRepository from '../../src/repositories/gameInterestRepository.js';
+import handleScheduleMemberInteraction from '../../src/interactions/scheduleMemberInteractionHandler.js';
 import { ActivitySessionService } from '../../src/services/activitySessionService.js';
 import gameRecruitmentService from '../../src/services/gameRecruitmentService.js';
 import reminderService from '../../src/services/reminderService.js';
 import scheduleService from '../../src/services/scheduleService.js';
 import webServer from '../../src/services/webServer.js';
-import reminderService from '../../src/services/reminderService.js';
 
 const BASE = '/api/activity/schedule';
 const GUILD_ID = 'integration-guild';
@@ -140,7 +140,7 @@ describe('Activity HTTP / authentication / SQLite integration', () => {
             .send({ status });
     }
 
-    it('Activityの募集者を参加者として投稿し、開催確定と参加変更に反映する', async () => {
+    it.each(['Activity', '従来パネル'])('%sの募集者を参加者として投稿し、開催確定と参加変更に反映する', async entry => {
         const game = gameRepository.registerChannel({
             guildId: GUILD_ID, channelId: 'game-channel', channelName: 'game',
             parentCategoryId: 'category', roleId: 'game-role'
@@ -162,10 +162,18 @@ describe('Activity HTTP / authentication / SQLite integration', () => {
             guildId: GUILD_ID, userId: 'other', gameIds: [game.id], preferredGameIds: [game.id]
         });
         await putStatus(month.month.id, slot.id, 'available', 'other');
-        const result = await authorized(request(webServer.app).post(`${BASE}/recruitments`))
-            .send({ monthId: month.month.id, gameId: game.id, slotId: slot.id });
-        expect(result.status).toBe(201);
-        const recruitmentId = result.body.recruitmentId;
+        if (entry === 'Activity') {
+            const result = await authorized(request(webServer.app).post(`${BASE}/recruitments`))
+                .send({ monthId: month.month.id, gameId: game.id, slotId: slot.id });
+            expect(result.status).toBe(201);
+        } else {
+            await handleScheduleMemberInteraction({
+                customId: `schedule-user:candidate-recruit:${month.month.id}:${game.id}:0:${slot.id}`,
+                inGuild: () => true, guild, user: guild.members.cache.get('self').user,
+                deferUpdate: vi.fn(), editReply: vi.fn()
+            });
+        }
+        const recruitmentId = gameRecruitmentRepository.findByMessageId(message.id).id;
 
         const fields = mock => mock.mock.lastCall[0].embeds[0].toJSON().fields;
         expect(fields(send)).toContainEqual({ name: '👍 参加者 (1人)', value: '<@self>', inline: true });

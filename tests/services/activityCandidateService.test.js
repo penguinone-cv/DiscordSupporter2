@@ -37,7 +37,7 @@ describe('Activity candidate service', () => {
         const args = { guild, userId: 'self', monthId: 1, gameId: 2, slotId: 3 };
         recruitments.createRecruitment.mockResolvedValue({ recruitment: { id: 4, channel_id: 'channel', message_id: 'm' } });
         expect(await service.createRecruitment(args)).toEqual({ recruitmentId: 4, channelId: 'channel', messageId: 'm' });
-        expect(recruitments.createRecruitment).toHaveBeenCalledWith({ ...args, autoAttendCreator: true });
+        expect(recruitments.createRecruitment).toHaveBeenCalledWith({ ...args, source: 'activity' });
         activitySchedules.validateMonth.mockImplementation(() => { throw Object.assign(new Error('対象外'), { status: 400 }); });
         recruitments.createRecruitment.mockClear();
         await expect(service.createRecruitment(args)).rejects.toMatchObject({ status: 400 });

@@ -61,9 +61,7 @@ describe('gameMemberPanelService', () => {
 
         expect(scheduleButtons.map(button => button.custom_id)).toEqual([
             'schedule-user:activity-open',
-            'schedule-user:month-open:0:0',
-            'schedule-user:basic:0',
-            'schedule-user:candidate-open:0:0'
+            'schedule-user:basic:0'
         ]);
         expect(gameButtons.map(button => button.custom_id)).toEqual([
             'game-user:preferences:0',
@@ -75,9 +73,8 @@ describe('gameMemberPanelService', () => {
             label: '予定・募集・確定予定を開く', style: ButtonStyle.Primary
         }));
         expect(scheduleButtons[1]).toEqual(expect.objectContaining({
-            label: '月間予定（週表示）', style: ButtonStyle.Secondary
+            label: '基本予定を編集', style: ButtonStyle.Secondary
         }));
-        expect(scheduleButtons).toHaveLength(4);
     });
 
     it('月間予定と候補回答者の共有範囲を案内する', () => {
@@ -215,7 +212,7 @@ describe('gameMemberPanelService', () => {
         expect(button.label).toBe('復帰希望を取り消す');
     });
 
-    it('設定されたチャンネルへ一般ユーザー用パネルを設置する', async () => {
+    it('設定されたチャンネルにパネルを設置し、更新時は同じ投稿に現在のボタンを反映する', async () => {
         guildSettingsRepository.upsert({
             guildId: guild.id,
             gameCategoryId: 'category-1',
@@ -225,7 +222,7 @@ describe('gameMemberPanelService', () => {
             channelId: 'member-panel-1',
             restoreRequestThreshold: 5
         });
-        const sentMessage = { id: 'message-1', url: 'https://discord.test/message-1' };
+        const sentMessage = { id: 'message-1', url: 'https://discord.test/message-1', edit: vi.fn() };
         const channel = {
             id: 'member-panel-1',
             name: 'game-panel',
@@ -251,5 +248,11 @@ describe('gameMemberPanelService', () => {
         }));
         expect(guildSettingsRepository.find(guild.id).member_panel_message_id)
             .toBe(sentMessage.id);
+
+        channel.messages.fetch.mockResolvedValue(sentMessage);
+        await gameMemberPanelService.refreshPanel(discordGuild);
+        expect(sentMessage.edit).toHaveBeenCalledOnce();
+        expect(customIds(sentMessage.edit.mock.lastCall[0])).toEqual(customIds(channel.send.mock.lastCall[0]));
+        expect(channel.send).toHaveBeenCalledOnce();
     });
 });

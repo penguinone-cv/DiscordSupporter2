@@ -43,7 +43,7 @@ export function createActivityScheduleRouter({ enabled, clientId, authService, s
     router.get('/bootstrap', (_req, res) => res.json({ enabled: Boolean(enabled), clientId: enabled ? clientId : null }));
     router.use((_req, res, next) => enabled
         ? next()
-        : res.status(503).json({ error: { code: 'activity_disabled', message: 'カレンダーは準備中です。週表示をご利用ください。' } }));
+        : res.status(503).json({ error: { code: 'activity_disabled', message: 'カレンダーは準備中です。' } }));
     router.post('/session', rateLimit(40, req => req.ip), route(async (req, res) => {
         const input = bodyFields(req.body, ['code', 'instanceId']);
         res.json(await authService.authenticateCode(input));

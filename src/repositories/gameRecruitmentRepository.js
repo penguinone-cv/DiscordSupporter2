@@ -40,14 +40,14 @@ function throwMappedConflict(error) {
 }
 
 class GameRecruitmentRepository {
-    reserve({ guildId, gameId, slotId, channelId, roleId, creatorUserId, autoAttendCreator = false }) {
+    reserve({ guildId, gameId, slotId, channelId, roleId, creatorUserId }) {
         const now = nowIso();
         try {
             const result = database.connection().prepare(`
                 INSERT INTO game_recruitments (
                     guild_id, game_id, slot_id, channel_id, role_id,
                     creator_user_id, creator_auto_attending, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, 'pending', ?, ?)
             `).run(
                 guildId,
                 gameId,
@@ -55,7 +55,6 @@ class GameRecruitmentRepository {
                 channelId,
                 roleId,
                 creatorUserId,
-                Number(autoAttendCreator),
                 now,
                 now
             );

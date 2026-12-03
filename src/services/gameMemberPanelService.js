@@ -30,16 +30,8 @@ class GameMemberPanelService {
                 .setLabel('予定・募集・確定予定を開く')
                 .setStyle(ButtonStyle.Primary),
             new ButtonBuilder()
-                .setCustomId('schedule-user:month-open:0:0')
-                .setLabel('月間予定（週表示）')
-                .setStyle(ButtonStyle.Secondary),
-            new ButtonBuilder()
                 .setCustomId('schedule-user:basic:0')
                 .setLabel('基本予定を編集')
-                .setStyle(ButtonStyle.Secondary),
-            new ButtonBuilder()
-                .setCustomId('schedule-user:candidate-open:0:0')
-                .setLabel('候補日確認（従来表示）')
                 .setStyle(ButtonStyle.Secondary)
         );
         const gameRow = new ActionRowBuilder().addComponents(

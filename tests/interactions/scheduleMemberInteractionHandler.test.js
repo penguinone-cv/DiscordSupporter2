@@ -78,22 +78,22 @@ describe('scheduleMemberInteractionHandler', () => {
         expect(target.update).not.toHaveBeenCalled();
     });
 
-    it('Activity無効時には本人だけに週表示の利用を案内する', async () => {
+    it('Activity無効時には本人だけに利用できないことを伝える', async () => {
         const target = interaction({ customId: 'schedule-user:activity-open' });
 
         await handleScheduleMemberInteraction(target);
 
         expect(target.launchActivity).not.toHaveBeenCalled();
         expect(target.reply).toHaveBeenCalledWith({
-            content: 'カレンダーは現在利用できません。「月間予定（週表示）」または「候補日確認（従来表示）」をご利用ください。',
+            content: 'カレンダーは現在利用できません。',
             flags: MessageFlags.Ephemeral
         });
     });
-    it('Activity起動失敗時にも週表示を案内する', async () => {
+    it('Activity起動失敗時には再試行を案内する', async () => {
         getConfig.mockReturnValue(true);
         const target = interaction({ customId: 'schedule-user:activity-open', launchActivity: vi.fn().mockRejectedValue(new Error('unavailable')) });
         await handleScheduleMemberInteraction(target);
-        expect(target.reply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('月間予定（週表示）'), flags: MessageFlags.Ephemeral }));
+        expect(target.reply).toHaveBeenCalledWith({ content: 'カレンダーを起動できませんでした。もう一度お試しください。', flags: MessageFlags.Ephemeral });
     });
 
     it.each([
@@ -175,7 +175,8 @@ describe('scheduleMemberInteractionHandler', () => {
             monthId: 3,
             gameId: 42,
             slotId: 99,
-            userId: 'user-1'
+            userId: 'user-1',
+            source: 'schedule-panel'
         });
         expect(buildCandidateResults).toHaveBeenCalledWith(target.guild, 3, 42, 1, 99);
         expect(target.editReply).toHaveBeenCalledWith({

@@ -248,8 +248,7 @@ describe('gameRecruitmentService', () => {
             slotId: slot.id,
             channelId: CHANNEL_ID,
             roleId: ROLE_ID,
-            creatorUserId: 'creator-1',
-            autoAttendCreator: false
+            creatorUserId: 'creator-1'
         });
         expect(channel.send).toHaveBeenCalledWith(expect.objectContaining({
             content: `<@&${ROLE_ID}>`,
@@ -261,7 +260,7 @@ describe('gameRecruitmentService', () => {
         expect(entry).toMatchObject({ custom_id: 'recruitment-cancel:open', label: '募集を取り消す', emoji: { name: '👻' } });
         expect(initialEmbed.fields).toEqual(expect.arrayContaining([
             expect.objectContaining({ name: '状態', value: '🟢 募集中' }),
-            expect.objectContaining({ name: `${ATTENDING_EMOJI} 参加者 (0人)`, value: 'なし' }),
+            expect.objectContaining({ name: `${ATTENDING_EMOJI} 参加者 (1人)`, value: '<@creator-1>' }),
             expect.objectContaining({ name: `${DECLINING_EMOJI} 参加不可 (0人)`, value: 'なし' })
         ]));
         expect(gameRecruitmentRepository.activate).toHaveBeenCalledWith(pendingRecruitment.id, {

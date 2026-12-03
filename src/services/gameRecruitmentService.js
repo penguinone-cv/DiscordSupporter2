@@ -192,7 +192,7 @@ class GameRecruitmentService {
         return matches[0];
     }
 
-    async createRecruitment({ guild, monthId, gameId, slotId, userId, autoAttendCreator = false }) {
+    async createRecruitment({ guild, monthId, gameId, slotId, userId, source }) {
         if (!guild?.id) rejectRecruitment('対象のサーバーが見つかりません');
         if (!userId) rejectRecruitment('募集作成者が特定できません');
 
@@ -239,14 +239,13 @@ class GameRecruitmentService {
                 slotId: slot.slotId,
                 channelId: channel.id,
                 roleId: role.id,
-                creatorUserId: userId,
-                autoAttendCreator
+                creatorUserId: userId
             });
             message = await channel.send({
                 content: `<@&${role.id}>`,
                 embeds: [this.buildEmbed({
                     game,
-                    attendingIds: autoAttendCreator ? [userId] : [],
+                    attendingIds: [reservation.creator_user_id],
                     slot: {
                         local_date: slot.localDate,
                         label: slot.label,
@@ -267,6 +266,9 @@ class GameRecruitmentService {
                 await message.react(ATTENDING_EMOJI);
                 await message.react(DECLINING_EMOJI);
                 await message.react(confirmationEmoji);
+                logger.info('募集者の初期参加を登録', {
+                    messageId: message.id, source, autoAttending: Boolean(active.creator_auto_attending)
+                });
                 return active;
             });
             return { recruitment, message };
@@ -468,6 +470,10 @@ class GameRecruitmentService {
         if (recruitment.creator_auto_attending && user.id === recruitment.creator_user_id) {
             await gameRecruitmentRepository.clearCreatorAutoAttendance(recruitment.id);
             recruitment = { ...recruitment, creator_auto_attending: 0 };
+            logger.info('募集者の自動参加を本人のリアクションに切り替え', {
+                messageId: message.id, emoji: reaction.emoji.name, action: removed ? 'remove' : 'add',
+                attending: hasUser(responses.attendingUsers, user.id), declining: hasUser(responses.decliningUsers, user.id)
+            });
         }
         await this.updateMessage(message, recruitment, responses);
         return { handled: true, confirmed: recruitment.status === 'confirmed' };
